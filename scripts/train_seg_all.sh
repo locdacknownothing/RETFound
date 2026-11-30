@@ -11,7 +11,10 @@ export PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True"
 
 # Unified RETFound 3-Dataset Multi-Seed Benchmark:
 #   Datasets: DRIVE (592, bs=4, accum=1), STARE (704, bs=4, accum=1), CHASE-DB1 (1008, bs=2, accum=2)
-#   Config: model=RETFound_mae, adaptation=frozen, enhance=true (CLAHE), loss=bce,dice,cldice, select_metric=dice_cldice
+#   Configs:
+#     1) enh_cldice: model=RETFound_mae, adaptation=frozen, enhance=true  (CLAHE), loss=bce,dice,cldice, select_metric=dice_cldice
+#     2) raw:        model=RETFound_mae, adaptation=frozen, enhance=false (raw),   loss=bce,dice,        select_metric=dice
+#     3) enh:        model=RETFound_mae, adaptation=frozen, enhance=true  (CLAHE), loss=bce,dice,        select_metric=dice
 MODEL="RETFound_mae"
 MAE_CKPT="${MAE_CKPT:-RETFound_mae_natureCFP}"
 ADAPTATION="${ADAPTATION:-frozen}"
@@ -27,7 +30,6 @@ LR_DECODER="${LR_DECODER:-3e-4}"
 LR_LORA="${LR_LORA:-1.5e-4}"
 WEIGHT_DECAY="${WEIGHT_DECAY:-0.08}"
 
-LOSS_STR="bce,dice,cldice"
 BCE_WEIGHT="${BCE_WEIGHT:-1.0}"
 DICE_WEIGHT="${DICE_WEIGHT:-1.0}"
 CLDICE_WEIGHT="${CLDICE_WEIGHT:-0.3}"
@@ -35,7 +37,6 @@ SKELREC_WEIGHT="${SKELREC_WEIGHT:-0.0}"
 CLDICE_ITER="${CLDICE_ITER:-10}"
 TOPO_WARMUP_EPOCHS="${TOPO_WARMUP_EPOCHS:-10}"
 POS_WEIGHT="${POS_WEIGHT:-0.0}"
-SELECT_METRIC="dice_cldice"
 GRAD_CHECKPOINTING="${GRAD_CHECKPOINTING:-true}"
 
 # Dataset paths, crop sizes, and per-dataset micro-batch / grad-accum (effective batch = 4)
@@ -61,21 +62,28 @@ run_exp() {
   local crop_size="$4"
   local batch_size="$5"
   local accum_iter="$6"
+  local enhance="$7"
+  local loss_str="$8"
+  local select_metric="$9"
+  local tag="${10}"
 
-  local task="unified_retfound_mae_${ADAPTATION}_enh_cldice_${crop_size}_${dataset}_seed${seed}"
+  local task="unified_retfound_mae_${ADAPTATION}_${tag}_${crop_size}_${dataset}_seed${seed}"
   local out_dir="./output_dir/${task}"
-  mkdir -p "${out_dir}"
   if [[ -f "${out_dir}/summary.json" ]]; then
     echo "[SKIP] ${task} already completed."
     return 0
   fi
+  mkdir -p "${out_dir}"
 
-  local -a extra_args=(--enhance)
+  local -a extra_args=()
+  if [[ "${enhance}" == "true" ]]; then
+    extra_args+=(--enhance)
+  fi
   if [[ "${GRAD_CHECKPOINTING}" == "true" ]]; then
     extra_args+=(--grad_checkpointing)
   fi
 
-  echo "[START] ${task} (data=${data_path}, crop=${crop_size}, bs=${batch_size}x${accum_iter}, enhance=true, loss=${LOSS_STR}, select=${SELECT_METRIC}) at $(date -u +%H:%M:%S)"
+  echo "[START] ${task} (data=${data_path}, crop=${crop_size}, bs=${batch_size}x${accum_iter}, enhance=${enhance}, loss=${loss_str}, select=${select_metric}) at $(date -u +%H:%M:%S)"
   "${PYTHON}" main_segment.py \
     --dataset "${dataset}" \
     --data_path "${data_path}" \
@@ -94,7 +102,7 @@ run_exp() {
     --lr_decoder "${LR_DECODER}" \
     --lr_lora "${LR_LORA}" \
     --weight_decay "${WEIGHT_DECAY}" \
-    --loss "${LOSS_STR}" \
+    --loss "${loss_str}" \
     --bce_weight "${BCE_WEIGHT}" \
     --dice_weight "${DICE_WEIGHT}" \
     --cldice_weight "${CLDICE_WEIGHT}" \
@@ -102,7 +110,7 @@ run_exp() {
     --cldice_iter "${CLDICE_ITER}" \
     --topo_warmup_epochs "${TOPO_WARMUP_EPOCHS}" \
     --pos_weight "${POS_WEIGHT}" \
-    --select_metric "${SELECT_METRIC}" \
+    --select_metric "${select_metric}" \
     --seed "${seed}" \
     --task "${task}" \
     ${extra_args[@]+"${extra_args[@]}"} > "${out_dir}/stdout.log" 2>&1
@@ -111,19 +119,20 @@ run_exp() {
 
 run_pair() {
   local wave_name="$1"
-  local s_a="$2" ds_a="$3" path_a="$4" cs_a="$5" bs_a="$6" acc_a="$7"
-  local s_b="$8" ds_b="$9" path_b="${10}" cs_b="${11}" bs_b="${12}" acc_b="${13}"
+  local enhance="$2" loss_str="$3" select_metric="$4" tag="$5"
+  local s_a="$6"  ds_a="$7"  path_a="$8"  cs_a="$9"  bs_a="${10}" acc_a="${11}"
+  local s_b="${12}" ds_b="${13}" path_b="${14}" cs_b="${15}" bs_b="${16}" acc_b="${17}"
 
   echo "=================================================================="
-  echo "Launching 2-Slot Wave [${wave_name}] (epochs=${EPOCHS}, grad_ckpt=${GRAD_CHECKPOINTING})"
+  echo "Launching 2-Slot Wave [${wave_name}] (tag=${tag}, epochs=${EPOCHS}, grad_ckpt=${GRAD_CHECKPOINTING})"
   echo "  Slot A: ${ds_a} seed${s_a} | crop=${cs_a} | bs=${bs_a} x accum=${acc_a} | path=${path_a}"
   echo "  Slot B: ${ds_b} seed${s_b} | crop=${cs_b} | bs=${bs_b} x accum=${acc_b} | path=${path_b}"
   echo "=================================================================="
 
-  run_exp "${s_a}" "${ds_a}" "${path_a}" "${cs_a}" "${bs_a}" "${acc_a}" &
+  run_exp "${s_a}" "${ds_a}" "${path_a}" "${cs_a}" "${bs_a}" "${acc_a}" "${enhance}" "${loss_str}" "${select_metric}" "${tag}" &
   local pid_a=$!
 
-  run_exp "${s_b}" "${ds_b}" "${path_b}" "${cs_b}" "${bs_b}" "${acc_b}" &
+  run_exp "${s_b}" "${ds_b}" "${path_b}" "${cs_b}" "${bs_b}" "${acc_b}" "${enhance}" "${loss_str}" "${select_metric}" "${tag}" &
   local pid_b=$!
 
   local failed=0
@@ -136,43 +145,69 @@ run_pair() {
   echo "[WAVE DONE] ${wave_name} completed at $(date -u +%H:%M:%S)"
 }
 
+run_config_3datasets() {
+  local tag="$1"
+  local enhance="$2"
+  local loss_str="$3"
+  local select_metric="$4"
+
+  echo "=================================================================="
+  echo "Config Group [${tag}]: Adaptation=${ADAPTATION} | Enhance=${enhance} | Loss=${loss_str} | Select=${select_metric}"
+  echo "=================================================================="
+
+  # DRIVE
+  run_pair "DRIVE (${tag} seeds 0,1)" \
+    "${enhance}" "${loss_str}" "${select_metric}" "${tag}" \
+    0 "drive" "${DRIVE_PATH}" "${DRIVE_CROP}" "${DRIVE_BS}" "${DRIVE_ACCUM}" \
+    1 "drive" "${DRIVE_PATH}" "${DRIVE_CROP}" "${DRIVE_BS}" "${DRIVE_ACCUM}"
+  run_exp 2 "drive" "${DRIVE_PATH}" "${DRIVE_CROP}" "${DRIVE_BS}" "${DRIVE_ACCUM}" "${enhance}" "${loss_str}" "${select_metric}" "${tag}"
+
+  # CHASE-DB1 + STARE across 3 balanced 2-concurrent waves
+  run_pair "Wave 1 (${tag} CHASE seeds 0,1)" \
+    "${enhance}" "${loss_str}" "${select_metric}" "${tag}" \
+    0 "chase" "${CHASE_PATH}" "${CHASE_CROP}" "${CHASE_BS}" "${CHASE_ACCUM}" \
+    1 "chase" "${CHASE_PATH}" "${CHASE_CROP}" "${CHASE_BS}" "${CHASE_ACCUM}"
+
+  run_pair "Wave 2 (${tag} CHASE seed 2 + STARE seed 0)" \
+    "${enhance}" "${loss_str}" "${select_metric}" "${tag}" \
+    2 "chase" "${CHASE_PATH}" "${CHASE_CROP}" "${CHASE_BS}" "${CHASE_ACCUM}" \
+    0 "stare" "${STARE_PATH}" "${STARE_CROP}" "${STARE_BS}" "${STARE_ACCUM}"
+
+  run_pair "Wave 3 (${tag} STARE seeds 1,2)" \
+    "${enhance}" "${loss_str}" "${select_metric}" "${tag}" \
+    1 "stare" "${STARE_PATH}" "${STARE_CROP}" "${STARE_BS}" "${STARE_ACCUM}" \
+    2 "stare" "${STARE_PATH}" "${STARE_CROP}" "${STARE_BS}" "${STARE_ACCUM}"
+}
+
 echo "=================================================================="
-echo "Starting Unified RETFound 3-Dataset Training (DRIVE / STARE / CHASE-DB1)"
-echo "  Adaptation: ${ADAPTATION} | Enhance: true (CLAHE) | Loss: ${LOSS_STR} | Select: ${SELECT_METRIC}"
-echo "  Effective Batch Size: 4 | Grad Checkpointing: ${GRAD_CHECKPOINTING}"
+echo "Starting Unified RETFound 3-Dataset Comparison (DRIVE / STARE / CHASE-DB1)"
+echo "  Adaptation: ${ADAPTATION} | Effective Batch Size: 4 | Grad Checkpointing: ${GRAD_CHECKPOINTING}"
+echo "  1) enh_cldice: enhance=true,  loss=bce,dice,cldice, select=dice_cldice"
+echo "  2) raw:        enhance=false, loss=bce,dice,        select=dice"
+echo "  3) enh:        enhance=true,  loss=bce,dice,        select=dice"
 echo "=================================================================="
 
-# DRIVE (auto-skips if unified_retfound_mae_frozen_enh_cldice_592_drive_seed{0,1,2}/summary.json exist)
-run_pair "DRIVE (seeds 0,1)" \
-  0 "drive" "${DRIVE_PATH}" "${DRIVE_CROP}" "${DRIVE_BS}" "${DRIVE_ACCUM}" \
-  1 "drive" "${DRIVE_PATH}" "${DRIVE_CROP}" "${DRIVE_BS}" "${DRIVE_ACCUM}"
-run_exp 2 "drive" "${DRIVE_PATH}" "${DRIVE_CROP}" "${DRIVE_BS}" "${DRIVE_ACCUM}"
-
-# 6 new runs (CHASE-DB1 + STARE) across 3 balanced 2-concurrent waves
-run_pair "Wave 1 (CHASE seeds 0,1)" \
-  0 "chase" "${CHASE_PATH}" "${CHASE_CROP}" "${CHASE_BS}" "${CHASE_ACCUM}" \
-  1 "chase" "${CHASE_PATH}" "${CHASE_CROP}" "${CHASE_BS}" "${CHASE_ACCUM}"
-
-run_pair "Wave 2 (CHASE seed 2 + STARE seed 0)" \
-  2 "chase" "${CHASE_PATH}" "${CHASE_CROP}" "${CHASE_BS}" "${CHASE_ACCUM}" \
-  0 "stare" "${STARE_PATH}" "${STARE_CROP}" "${STARE_BS}" "${STARE_ACCUM}"
-
-run_pair "Wave 3 (STARE seeds 1,2)" \
-  1 "stare" "${STARE_PATH}" "${STARE_CROP}" "${STARE_BS}" "${STARE_ACCUM}" \
-  2 "stare" "${STARE_PATH}" "${STARE_CROP}" "${STARE_BS}" "${STARE_ACCUM}"
+run_config_3datasets "enh_cldice" "true"  "bce,dice,cldice" "dice_cldice"
+run_config_3datasets "raw"        "false" "bce,dice"        "dice"
+run_config_3datasets "enh"        "true"  "bce,dice"        "dice"
 
 echo "=================================================================="
-echo "All 3 datasets x 3 seeds completed! Aggregating 9-metric Mean ± Std..."
+echo "All 3x3x3 = 27 runs completed! Aggregating 9-metric Mean ± Std..."
 echo "=================================================================="
 
 ADAPTATION="${ADAPTATION}" "${PYTHON}" -c "
-import glob, json, os, numpy as np
+import json, os, numpy as np
 
 adapt = os.environ['ADAPTATION']
 datasets = [
     ('drive', 592),
     ('stare', 704),
     ('chase', 1008),
+]
+configs = [
+    ('raw',        'raw',     'bce,dice',        'dice'),
+    ('enh',        'enhance', 'bce,dice',        'dice'),
+    ('enh_cldice', 'enhance', 'bce,dice,cldice', 'dice_cldice'),
 ]
 
 keys = [
@@ -189,31 +224,35 @@ keys = [
 
 summary_all = {}
 for ds, cs in datasets:
-    pat = f'unified_retfound_mae_{adapt}_enh_cldice_{cs}_{ds}_seed[0-9]*'
-    files = sorted(glob.glob(f'./output_dir/{pat}/summary.json'))
-    assert len(files) == 3, f'Expected 3 seed summary.json files for {ds} ({cs}), found {len(files)}: {files}'
-    rows = [json.load(open(f))['test'] for f in files]
-    label = f'Unified RETFound | {ds.upper()} ({cs}) | {adapt} | enhance | bce,dice,cldice | select=dice_cldice'
-    summary_all[label] = {
-        k: {'mean': float(np.mean([r[k] for r in rows])), 'std': float(np.std([r[k] for r in rows]))}
-        for k in keys
-    }
-    m = summary_all[label]
-    print(
-        f'{label} (n={len(rows)}) | '
-        f'Dice@0.5: {m[\"pooled_dice\"][\"mean\"]:.4f}±{m[\"pooled_dice\"][\"std\"]:.4f} | '
-        f'Dice@tau*: {m[\"dice_at_best_tau\"][\"mean\"]:.4f}±{m[\"dice_at_best_tau\"][\"std\"]:.4f} | '
-        f'clDice: {m[\"mean_cldice\"][\"mean\"]:.4f}±{m[\"mean_cldice\"][\"std\"]:.4f} | '
-        f'IoU: {m[\"pooled_jaccard\"][\"mean\"]:.4f}±{m[\"pooled_jaccard\"][\"std\"]:.4f} | '
-        f'AUC: {m[\"pooled_auc\"][\"mean\"]:.4f}±{m[\"pooled_auc\"][\"std\"]:.4f} | '
-        f'Se: {m[\"pooled_se\"][\"mean\"]:.4f}±{m[\"pooled_se\"][\"std\"]:.4f} | '
-        f'Sp: {m[\"pooled_sp\"][\"mean\"]:.4f}±{m[\"pooled_sp\"][\"std\"]:.4f} | '
-        f'Acc: {m[\"pooled_acc\"][\"mean\"]:.4f}±{m[\"pooled_acc\"][\"std\"]:.4f} | '
-        f'MCC: {m[\"pooled_mcc\"][\"mean\"]:.4f}±{m[\"pooled_mcc\"][\"std\"]:.4f}'
-    )
+    for tag, enh_lbl, loss_lbl, sel_lbl in configs:
+        files = [
+            f'./output_dir/unified_retfound_mae_{adapt}_{tag}_{cs}_{ds}_seed{s}/summary.json'
+            for s in (0, 1, 2)
+        ]
+        missing = [f for f in files if not os.path.isfile(f)]
+        assert not missing, f'Missing summary.json files for {ds} ({cs}, {tag}): {missing}'
+        rows = [json.load(open(f))['test'] for f in files]
+        label = f'Unified RETFound | {ds.upper()} ({cs}) | {adapt} | {enh_lbl} | {loss_lbl} | select={sel_lbl}'
+        summary_all[label] = {
+            k: {'mean': float(np.mean([r[k] for r in rows])), 'std': float(np.std([r[k] for r in rows]))}
+            for k in keys
+        }
+        m = summary_all[label]
+        print(
+            f'{label} (n={len(rows)}) | '
+            f'Dice@0.5: {m[\"pooled_dice\"][\"mean\"]:.4f}±{m[\"pooled_dice\"][\"std\"]:.4f} | '
+            f'Dice@tau*: {m[\"dice_at_best_tau\"][\"mean\"]:.4f}±{m[\"dice_at_best_tau\"][\"std\"]:.4f} | '
+            f'clDice: {m[\"mean_cldice\"][\"mean\"]:.4f}±{m[\"mean_cldice\"][\"std\"]:.4f} | '
+            f'IoU: {m[\"pooled_jaccard\"][\"mean\"]:.4f}±{m[\"pooled_jaccard\"][\"std\"]:.4f} | '
+            f'AUC: {m[\"pooled_auc\"][\"mean\"]:.4f}±{m[\"pooled_auc\"][\"std\"]:.4f} | '
+            f'Se: {m[\"pooled_se\"][\"mean\"]:.4f}±{m[\"pooled_se\"][\"std\"]:.4f} | '
+            f'Sp: {m[\"pooled_sp\"][\"mean\"]:.4f}±{m[\"pooled_sp\"][\"std\"]:.4f} | '
+            f'Acc: {m[\"pooled_acc\"][\"mean\"]:.4f}±{m[\"pooled_acc\"][\"std\"]:.4f} | '
+            f'MCC: {m[\"pooled_mcc\"][\"mean\"]:.4f}±{m[\"pooled_mcc\"][\"std\"]:.4f}'
+        )
 
-out_json = f'./output_dir/unified_retfound_{adapt}_enh_cldice_all_datasets_summary.json'
+out_json = f'./output_dir/unified_retfound_{adapt}_all_datasets_comparison_summary.json'
 with open(out_json, 'w') as f:
     json.dump(summary_all, f, indent=2)
-print(f'Saved aggregated 9-metric 3-dataset summary to {out_json}')
+print(f'Saved aggregated 9-metric 3-dataset comparison summary to {out_json}')
 "
