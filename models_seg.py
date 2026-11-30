@@ -12,6 +12,7 @@ from torch.utils.checkpoint import checkpoint as grad_ckpt
 from huggingface_hub import hf_hub_download
 
 import models_vit
+from models_fundusegmenter import FunduSegmenter, build_fundusegmenter_model
 from util.pos_embed import interpolate_pos_embed
 from util.lora import apply_lora
 
@@ -996,7 +997,28 @@ class RETFoundSegNet(nn.Module):
         return logits_s1
 
 
-def build_seg_model(args) -> Union[UNetSegNet, RETFoundSegNet]:
+def build_seg_model(args) -> Union[UNetSegNet, RETFoundSegNet, FunduSegmenter]:
+    arch = getattr(args, "arch", "unified")
+    if arch == "fundusegmenter":
+        if args.model != "RETFound_mae":
+            raise ValueError(
+                f"--arch fundusegmenter only supports --model RETFound_mae, got {args.model!r}"
+            )
+        return build_fundusegmenter_model(
+            img_size=args.crop_size,
+            num_classes=1,
+            adaptation=args.adaptation,
+            drop_path_rate=args.drop_path,
+            lora_rank=args.lora_rank,
+            lora_alpha=args.lora_alpha,
+            lora_dropout=args.lora_dropout,
+            grad_checkpointing=getattr(args, "grad_checkpointing", False),
+            finetune_ckpt=args.finetune,
+            norm="bn",
+        )
+    if arch != "unified":
+        raise ValueError(f"Unknown segmentation architecture variant: {arch}")
+
     if args.model == "unet":
         return UNetSegNet(
             model_name=args.model,

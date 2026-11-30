@@ -74,6 +74,12 @@ def get_args_parser():
         help="Segmentation model architecture",
     )
     parser.add_argument(
+        "--arch",
+        default="unified",
+        choices=["unified", "fundusegmenter"],
+        help="Network architecture variant for RETFound_mae ('unified' = vessel-adapted RETFoundSegNet, 'fundusegmenter' = exact neighbor FunduSegmenter architecture)",
+    )
+    parser.add_argument(
         "--finetune",
         default="RETFound_mae_natureCFP",
         type=str,
@@ -183,29 +189,45 @@ def build_optimizer_param_groups(model, args) -> List[Dict[str, object]]:
     lora_decay, lora_no_decay = [], []
     assigned_param_ids = set()
 
-    vit_prefix = "vit_pyramid.vit."
+    has_encoder = hasattr(model, "encoder")
+    vit_prefix = "encoder." if has_encoder else "vit_pyramid.vit."
     stem_prefix = "vit_pyramid.patch_stem_adapter."
+    model_no_wd = set(model.no_weight_decay()) if hasattr(model, "no_weight_decay") else set()
+
     for name, param in model.named_parameters():
         if not param.requires_grad:
             continue
 
-        if name.startswith(vit_prefix) or name.startswith(stem_prefix):
+        is_no_decay = (
+            param.ndim == 1
+            or name.endswith(".bias")
+            or "norm" in name
+            or "bn" in name
+            or name in model_no_wd
+        )
+
+        if name.startswith(vit_prefix) or (not has_encoder and name.startswith(stem_prefix)):
             if (
                 "lora_A" in name
                 or "lora_B" in name
                 or "adapter" in name.lower()
-                or name.startswith(vit_prefix + "patch_embed.")
-                or name.startswith(vit_prefix + "norm.")
-                or name.startswith(stem_prefix)
+                or (
+                    not has_encoder
+                    and (
+                        name.startswith(vit_prefix + "patch_embed.")
+                        or name.startswith(vit_prefix + "norm.")
+                        or name.startswith(stem_prefix)
+                    )
+                )
             ):
-                if param.ndim == 1 or name.endswith(".bias") or "norm" in name:
+                if is_no_decay:
                     lora_no_decay.append(param)
                 else:
                     lora_decay.append(param)
                 assigned_param_ids.add(id(param))
             # Non-LoRA/non-adapter/non-tokenizer ViT parameters in 'finetune' mode are handled below via param_groups_lrd
         else:
-            if param.ndim == 1 or name.endswith(".bias") or "norm" in name or "bn" in name:
+            if is_no_decay:
                 dec_no_decay.append(param)
             else:
                 dec_decay.append(param)
@@ -231,7 +253,7 @@ def build_optimizer_param_groups(model, args) -> List[Dict[str, object]]:
         )
 
     if getattr(model, "use_vit", False) and args.adaptation == "finetune":
-        vit_module = model.vit_pyramid.vit
+        vit_module = model.encoder if has_encoder else model.vit_pyramid.vit
         no_wd = vit_module.no_weight_decay() if hasattr(vit_module, "no_weight_decay") else []
         backbone_scale = float(args.lr_backbone) / float(args.lr_decoder)
         vit_groups = lrd.param_groups_lrd(
@@ -277,7 +299,8 @@ def save_seg_checkpoint(
 def main(args):
     if not args.task:
         adapt_tag = args.adaptation if args.model != "unet" else "full"
-        args.task = f"{args.model}_{args.dataset}_{adapt_tag}_seed{args.seed}"
+        arch_tag = f"_{args.arch}" if getattr(args, "arch", "unified") != "unified" else ""
+        args.task = f"{args.model}{arch_tag}_{args.dataset}_{adapt_tag}_seed{args.seed}"
 
     task_out_dir = os.path.join(args.output_dir, args.task)
     os.makedirs(task_out_dir, exist_ok=True)
@@ -398,7 +421,7 @@ def main(args):
     n_trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     n_total = sum(p.numel() for p in model.parameters())
     print(
-        f"[Model] {args.model} (adaptation={args.adaptation}) | "
+        f"[Model] {args.model} (arch={args.arch}, adaptation={args.adaptation}) | "
         f"trainable params: {n_trainable / 1e6:.2f}M / total: {n_total / 1e6:.2f}M"
     )
 
@@ -447,6 +470,7 @@ def main(args):
                 {
                     "task": args.task,
                     "model": args.model,
+                    "arch": args.arch,
                     "adaptation": args.adaptation,
                     "seed": args.seed,
                     "enhance": bool(args.enhance),
@@ -585,6 +609,7 @@ def main(args):
             {
                 "task": args.task,
                 "model": args.model,
+                "arch": args.arch,
                 "adaptation": args.adaptation,
                 "seed": args.seed,
                 "enhance": bool(args.enhance),
