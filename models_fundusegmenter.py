@@ -179,14 +179,10 @@ class ChannelGate(nn.Module):
         channel_att_sum = None
         for pool_type in self.pool_types:
             if pool_type == "avg":
-                avg_pool = F.avg_pool2d(
-                    x, (x.size(2), x.size(3)), stride=(x.size(2), x.size(3))
-                )
+                avg_pool = x.mean(dim=(2, 3), keepdim=True)
                 channel_att_raw = self.mlp(avg_pool)
             elif pool_type == "max":
-                max_pool = F.max_pool2d(
-                    x, (x.size(2), x.size(3)), stride=(x.size(2), x.size(3))
-                )
+                max_pool = x.amax(dim=(2, 3), keepdim=True)
                 channel_att_raw = self.mlp(max_pool)
             elif pool_type == "lp":
                 lp_pool = F.lp_pool2d(
